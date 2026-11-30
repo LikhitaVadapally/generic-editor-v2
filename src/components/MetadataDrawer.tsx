@@ -2,7 +2,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import Drawer from './Drawer';
 import MultiSelect from './MultiSelect';
 import SkillTagFields from './SkillTagFields';
-import { SKILL_FRAMEWORK_FIELD, asCodes, useSkillFramework } from '../skillTagging';
+import { SKILL_FRAMEWORK_FIELD, asCodes, skillFieldsOf, useSkillFramework } from '../skillTagging';
 import type { EditorController } from '../useEditor';
 import type { FormField, FrameworkCategory } from '../types';
 import { t, tf } from '../i18n/i18n';
@@ -178,6 +178,8 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
     showToast, reviewErrors, setReviewErrors, reviewSubmitMode, setReviewSubmitMode,
   } = ed;
   const saving = busyAction === 'save-metadata' || busyAction === 'save-submit';
+  /** The framework pickers follow the editor: locked outside edit mode and while a save is in flight. */
+  const pickersLocked = ed.mode !== 'edit' || saving;
   const open = drawer === 'metadata';
 
   /* Single-value fields (name, description, board). */
@@ -203,6 +205,16 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
   const seenCategoryCodes = useRef<Set<string>>(new Set(KNOWN_CATEGORY_CODES));
   /** Field codes already seeded from the content this session; fields a framework adds later are seeded once, then left to the author. */
   const seededCodes = useRef<Set<string>>(new Set());
+  /** Single-select fields whose stored value is a list, with the one value shown. Saved back only if the author changes it,
+      so the rest of the list isn't dropped by a save that never touched the field. */
+  const listSeeds = useRef<Map<string, string>>(new Map());
+  /** A single-select field's initial value: a stored list shows its first entry (not "a,b") and is noted in listSeeds. */
+  const singleSeed = (code: string, cv: unknown): string => {
+    if (!Array.isArray(cv)) return cv != null ? String(cv) : '';
+    const first = String(cv[0] ?? '');
+    listSeeds.current.set(code, first);
+    return first;
+  };
   // True while the pool searches run before a generating save, so a second click can't save twice.
   const [checking, setChecking] = useState(false);
   const [fwOptions, setFwOptions] = useState<Array<{ identifier: string; name: string }>>([]);
@@ -215,8 +227,9 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
   /** null until seeded from the content's skill field, which is known once its framework loads. */
   const [skillCodes, setSkillCodes] = useState<string[] | null>(null);
   const [skillDirty, setSkillDirty] = useState(false);
-  /** Skill fields of frameworks switched away from this session; saved empty so the old skills don't linger. */
-  const [staleSkillFields, setStaleSkillFields] = useState<string[]>([]);
+  /** Skill frameworks switched away from this session; their skill fields are saved empty so the old skills don't linger.
+      Kept as ids, not fields: a framework's field is only known once it loads, and it may not have yet. */
+  const [staleSkillFws, setStaleSkillFws] = useState<string[]>([]);
   const { skills: fwSkills, skillField } = useSkillFramework(service, tagsSkills ? skillFw : '');
 
   // Bumped on every open/close, so a save still awaiting its pool check after the drawer closed is dropped.
@@ -229,7 +242,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
       setSkillFw(String((content as Record<string, unknown> | null)?.[SKILL_FRAMEWORK_FIELD] ?? ''));
       setSkillCodes(null);
       setSkillDirty(false);
-      setStaleSkillFields([]);
+      setStaleSkillFws([]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, content?.identifier]);
@@ -269,7 +282,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
   /** A new skill framework has different skills, so the old picks are cleared, here and on save. */
   const onSkillFrameworkChange = (fw: string) => {
     if (fw === skillFw) return;
-    if (skillField) setStaleSkillFields((s) => (s.includes(skillField) ? s : [...s, skillField]));
+    if (skillFw) setStaleSkillFws((s) => (s.includes(skillFw) ? s : [...s, skillFw]));
     setSkillFw(fw);
     setSkillCodes([]);
     setSkillDirty(true);
@@ -344,7 +357,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
   /* Seed values from content once the field set is known — string fields into
      `values`, multiselect fields into `multiVals`, driven by the form definition. */
   useEffect(() => {
-    if (!open) { seededRef.current = null; seededCodes.current = new Set(); return; } // reset so the next open re-seeds
+    if (!open) { seededRef.current = null; seededCodes.current = new Set(); listSeeds.current = new Map(); return; } // reset so the next open re-seeds
     if (!content) return;
     // Seed once per open-session; a later async form-fields load must not clobber user typing.
     if (seededRef.current === content.identifier) return;
@@ -364,7 +377,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
       if (isMultiField(f, ed.isDynamicAssess)) {
         multi[f.code] = toMultiValue(cv);
       } else {
-        vals[f.code] = cv != null ? String(cv) : '';
+        vals[f.code] = singleSeed(f.code, cv);
       }
     }
     setValues(vals);
@@ -384,7 +397,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
       seededCodes.current.add(f.code);
       const cv = (content as Record<string, unknown>)[f.code];
       if (isMultiField(f)) multi[f.code] = toMultiValue(cv);
-      else vals[f.code] = Array.isArray(cv) ? String(cv[0] ?? '') : cv != null ? String(cv) : '';
+      else vals[f.code] = singleSeed(f.code, cv);
     }
     setValues((s) => ({ ...vals, ...s }));
     setMultiVals((s) => ({ ...multi, ...s }));
@@ -500,6 +513,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
       }
       const raw = values[f.code];
       if (raw == null) continue;
+      if (listSeeds.current.get(f.code) === raw) continue; // a stored list, untouched: leave it as it is
       out[f.code] = raw || undefined;
     }
     if (appIcon) out.appIcon = appIcon;
@@ -514,7 +528,6 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
     // Skill tags are only written once the creator touches them, so other edits never rewrite them.
     if (tagsSkills && skillDirty && skillFw) {
       out[SKILL_FRAMEWORK_FIELD] = skillFw;
-      for (const f of staleSkillFields) if (f !== skillField) out[f] = [];
       if (skillField) out[skillField] = skillCodes ?? [];
     }
     out.name = (values.name ?? '').trim();
@@ -564,6 +577,11 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
       if (miss.length) { setReviewErrors(miss); return; }
     }
     const out = buildOut();
+    if (tagsSkills && skillDirty && skillFw) {
+      // Clear the skills of every framework switched away from, reading any whose field isn't known yet.
+      const stale = await skillFieldsOf(service, staleSkillFws.filter((id) => id !== skillFw));
+      for (const f of stale) if (f !== skillField) out[f] = [];
+    }
     const generates = needsGeneration(withSelection(out), content?.framework ?? '');
     // Submitting can't also generate, so changed settings must be saved (and generated) first.
     if (reviewSubmitMode && generates) {
@@ -804,7 +822,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
         </div>
       </div>
 
-      {!ed.isDynamicAssess && renderFrameworkPicker()}
+      {!ed.isDynamicAssess && renderFrameworkPicker(pickersLocked)}
 
       {taxoFields.length > 0 && (
         <div className="ce-taxo-grid">
@@ -822,6 +840,7 @@ const MetadataDrawer: React.FC<{ ed: EditorController }> = ({ ed }) => {
           values={skillCodes ?? []}
           onFrameworkChange={onSkillFrameworkChange}
           onSkillsChange={(codes) => { setSkillCodes(codes); setSkillDirty(true); }}
+          disabled={pickersLocked}
         />
       )}
     </Drawer>

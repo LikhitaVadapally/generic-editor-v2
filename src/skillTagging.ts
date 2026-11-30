@@ -28,6 +28,16 @@ export function loadSkillFramework(service: ContentEditorService, frameworkId: s
   return entry;
 }
 
+/**
+ * The skill fields of the given skill frameworks, read (or awaited, if still loading) now. A framework that can't be
+ * read is skipped: its field is unknown, and once the content names another framework lern no longer reads it anyway.
+ */
+export async function skillFieldsOf(service: ContentEditorService, frameworkIds: string[]): Promise<string[]> {
+  const read = await Promise.allSettled(frameworkIds.map((id) => loadSkillFramework(service, id)));
+  const fields = read.flatMap((r) => (r.status === 'fulfilled' && r.value.skillField ? [r.value.skillField] : []));
+  return [...new Set(fields)];
+}
+
 /** Test hook: forget cached frameworks. */
 export function clearSkillFrameworkCache(): void {
   cache.clear();

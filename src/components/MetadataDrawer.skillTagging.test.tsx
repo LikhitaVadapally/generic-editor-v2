@@ -74,6 +74,76 @@ describe('skill tagging in <MetadataDrawer />', () => {
     ));
   });
 
+  // Regression: the old framework's field used to be noted only if it had loaded by the time of the switch.
+  it("clears the old framework's skills even when the switch happens before it has loaded", async () => {
+    let finishAgro: (cats: unknown[]) => void = () => {};
+    const svc = mockService({
+      searchCompetencyFrameworks: vi.fn().mockResolvedValue([{ identifier: 'fw_agro', name: 'Agro' }, { identifier: 'fw_skill', name: 'Bakery' }]),
+      readCompetencyFramework: vi.fn().mockImplementation((id: string) =>
+        id === 'fw_agro' ? new Promise((res) => { finishAgro = res; }) : Promise.resolve(FRAMEWORKS[id])),
+    });
+    const saveMetadata = vi.fn();
+    const content = { ...mockContent, competencyFramework: 'fw_agro', cuisine: ['c_seed'] };
+    render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: svc, content, saveMetadata })} />);
+    await screen.findByRole('option', { name: 'Bakery' });
+    fireEvent.change(screen.getByLabelText('Skill framework'), { target: { value: 'fw_skill' } });
+    const skills = await screen.findByRole('button', { name: 'Select skills' });
+    await waitFor(() => expect(skills).not.toBeDisabled());
+    fireEvent.click(skills);
+    fireEvent.click(screen.getByLabelText('Baking'));
+    save();
+    expect(saveMetadata).not.toHaveBeenCalled(); // waits for fw_agro, to learn its field
+    finishAgro(FRAMEWORKS.fw_agro);
+    await waitFor(() => expect(saveMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ competencyFramework: 'fw_skill', skill: ['s_bake'], cuisine: [] }),
+    ));
+  });
+
+  it("still saves the new framework when the old one can't be read (negative)", async () => {
+    const svc = mockService({
+      searchCompetencyFrameworks: vi.fn().mockResolvedValue([{ identifier: 'fw_skill', name: 'Bakery' }]),
+      readCompetencyFramework: vi.fn().mockImplementation(async (id: string) => {
+        if (id === 'fw_gone') throw new Error('404');
+        return FRAMEWORKS[id];
+      }),
+    });
+    const saveMetadata = vi.fn();
+    const content = { ...mockContent, competencyFramework: 'fw_gone', cuisine: ['c_seed'] };
+    render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: svc, content, saveMetadata })} />);
+    await screen.findByRole('option', { name: 'Bakery' });
+    fireEvent.change(screen.getByLabelText('Skill framework'), { target: { value: 'fw_skill' } });
+    const skills = await screen.findByRole('button', { name: 'Select skills' });
+    await waitFor(() => expect(skills).not.toBeDisabled());
+    fireEvent.click(skills);
+    fireEvent.click(screen.getByLabelText('Baking'));
+    save();
+    await waitFor(() => expect(saveMetadata).toHaveBeenCalledWith(
+      expect.objectContaining({ competencyFramework: 'fw_skill', skill: ['s_bake'] }),
+    ));
+  });
+
+  it('locks the framework pickers outside edit mode', async () => {
+    const content = { ...mockContent, competencyFramework: 'fw_agro', cuisine: ['c_seed'] };
+    render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: service(), content, mode: 'review' })} />);
+    await screen.findByRole('option', { name: 'Agro' });
+    expect(screen.getByLabelText('Skill framework')).toBeDisabled();
+    expect(screen.getByLabelText('Framework')).toBeDisabled();
+  });
+
+  it('locks the framework pickers while a save is in flight', async () => {
+    render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: service(), busy: true, busyAction: 'save-metadata' })} />);
+    await screen.findByRole('option', { name: 'Agro' });
+    expect(screen.getByLabelText('Skill framework')).toBeDisabled();
+    expect(screen.getByLabelText('Framework')).toBeDisabled();
+  });
+
+  it('leaves the framework pickers usable in edit mode (positive)', async () => {
+    render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: service() })} />);
+    await screen.findByRole('option', { name: 'Agro' });
+    expect(screen.getByLabelText('Skill framework')).not.toBeDisabled();
+    expect(screen.getByLabelText('Framework')).not.toBeDisabled();
+  });
+
   it('keeps a saved skill the framework no longer has (negative)', async () => {
     const content = { ...mockContent, competencyFramework: 'fw_agro', cuisine: ['c_gone'] };
     render(<MetadataDrawer ed={makeEd({ drawer: 'metadata', service: service(), content })} />);

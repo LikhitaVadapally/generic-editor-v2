@@ -19,7 +19,9 @@ const SkillTagFields: React.FC<{
   values: string[];
   onFrameworkChange: (frameworkId: string) => void;
   onSkillsChange: (codes: string[]) => void;
-}> = ({ lang, frameworks, frameworkId, skills, skillField, values, onFrameworkChange, onSkillsChange }) => {
+  /** Read-only (review/read mode) or a save in flight. */
+  disabled?: boolean;
+}> = ({ lang, frameworks, frameworkId, skills, skillField, values, onFrameworkChange, onSkillsChange, disabled = false }) => {
   if (!frameworks.length && !frameworkId) return null;
   // The saved framework stays selectable even if it is no longer Live.
   const fwList = frameworkId && !frameworks.some((f) => f.identifier === frameworkId)
@@ -39,6 +41,7 @@ const SkillTagFields: React.FC<{
             id="ce-skill-framework-picker"
             className="ce-select ce-select-sm"
             value={frameworkId}
+            disabled={disabled}
             onChange={(e) => onFrameworkChange(e.target.value)}
           >
             <option value="" disabled={!!frameworkId}>{t(lang, 'SELECT_SKILL_FRAMEWORK')}</option>
@@ -51,7 +54,7 @@ const SkillTagFields: React.FC<{
         lang={lang}
         label={t(lang, 'SKILLS')}
         placeholder={frameworkId ? t(lang, 'SELECT_SKILLS') : t(lang, 'SELECT_SKILL_FRAMEWORK_FIRST')}
-        disabled={!skillField}
+        disabled={disabled || !skillField}
         values={values}
         options={skillField ? options : []}
         valueKey="code"
